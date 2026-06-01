@@ -1,0 +1,153 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>PDF Page Selector &mdash; trim pages for OCR</title>
+<style>
+  :root { color-scheme: light dark; }
+  body { font-family: system-ui, sans-serif; margin: 0; background: #f4f4f6; }
+  header { position: sticky; top: 0; z-index: 10; background: #1f2937; color: #fff;
+           padding: 12px 16px; box-shadow: 0 1px 4px rgba(0,0,0,.3); }
+  header h1 { font-size: 15px; margin: 0 0 8px; font-weight: 600; }
+  .toolbar { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+  .toolbar button, .toolbar input[type=text], .toolbar label.file {
+           font-size: 13px; padding: 6px 10px; border-radius: 6px;
+           border: 1px solid #4b5563; background: #374151; color: #fff; cursor: pointer; }
+  .toolbar input[type=text] { cursor: text; width: 170px; }
+  .toolbar button:hover, .toolbar label.file:hover { background: #4b5563; }
+  .toolbar button:disabled { opacity: .45; cursor: not-allowed; }
+  #download { background: #2563eb; border-color: #2563eb; }
+  #count { margin-left: auto; font-weight: 600; }
+  #status { padding: 8px 16px; font-size: 13px; color: #374151; }
+  .grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(190px, 1fr));
+          gap: 12px; padding: 16px; }
+  .card { background: #fff; border: 2px solid transparent; border-radius: 8px; padding: 6px;
+          text-align: center; cursor: pointer; box-shadow: 0 1px 3px rgba(0,0,0,.12); }
+  .card canvas { width: 100%; height: auto; display: block; border-radius: 4px; }
+  .card.sel { border-color: #2563eb; background: #eff6ff; }
+  .card .label { font-size: 12px; margin-top: 4px; color: #374151; }
+  .empty { padding: 48px 16px; text-align: center; color: #6b7280; }
+</style>
+</head>
+<body>
+<header>
+  <h1>PDF Page Selector &mdash; pick the pages worth OCR-ing, download them as one PDF.</h1>
+  <div class="toolbar">
+    <label class="file">Upload PDF<input id="file" type="file" accept="application/pdf" hidden></label>
+    <button id="selAll" onclick="selectAll(true)" disabled>Select all</button>
+    <button id="clear" onclick="selectAll(false)" disabled>Clear</button>
+    <input id="range" type="text" placeholder="range e.g. 19-131, 5" disabled>
+    <button id="addRange" onclick="applyRange()" disabled>Add range</button>
+    <button id="download" onclick="downloadSelected()" disabled>Download selected pages</button>
+    <span id="count">no file</span>
+  </div>
+</header>
+<div id="status"></div>
+<div id="grid" class="grid"><div class="empty">Click &ldquo;Upload PDF&rdquo; to begin.</div></div>
+
+<script src="./vendor/pdf.min.js"></script>
+<script src="./vendor/pdf-lib.min.js"></script>
+<script>
+  pdfjsLib.GlobalWorkerOptions.workerSrc = './vendor/pdf.worker.min.js';
+
+  let selectedFile = null;   // kept for pdf-lib (rendering detaches its own copy)
+  const THUMB_W = 190;
+
+  const $ = (id) => document.getElementById(id);
+  const cards = () => Array.from(document.querySelectorAll('.card'));
+  function setControls(on) {
+    ['selAll', 'clear', 'range', 'addRange', 'download'].forEach(id => $(id).disabled = !on);
+  }
+  function refresh() {
+    const n = cards().filter(c => c.classList.contains('sel')).length;
+    $('count').textContent = selectedFile ? `${n} of ${cards().length} selected` : 'no file';
+    $('download').disabled = n === 0;
+  }
+  function toggle(card) { card.classList.toggle('sel'); refresh(); }
+  function selectAll(v) { cards().forEach(c => c.classList.toggle('sel', v)); refresh(); }
+  function applyRange() {
+    $('range').value.split(',').forEach(part => {
+      part = part.trim(); if (!part) return;
+      let lo, hi;
+      if (part.includes('-')) { [lo, hi] = part.split('-').map(x => parseInt(x, 10)); }
+      else { lo = hi = parseInt(part, 10); }
+      if (isNaN(lo) || isNaN(hi)) return;
+      for (let p = lo; p <= hi; p++) {
+        const card = document.querySelector(`.card[data-page="${p - 1}"]`); // labels are 1-based
+        if (card) card.classList.add('sel');
+      }
+    });
+    refresh();
+  }
+
+  $('file').addEventListener('change', (e) => {
+    const file = e.target.files[0];
+    if (file) renderPdf(file);
+  });
+
+  async function renderPdf(file) {
+    selectedFile = file;
+    setControls(false);
+    $('count').textContent = 'loading…';
+    const grid = $('grid');
+    grid.innerHTML = '';
+    const buf = await file.arrayBuffer();
+    let pdf;
+    try {
+      pdf = await pdfjsLib.getDocument({ data: buf.slice(0) }).promise; // copy; pdf-lib re-reads file
+    } catch (err) {
+      grid.innerHTML = `<div class="empty">Could not open PDF: ${err.message}<br>` +
+        `If your browser blocks local workers, serve this folder: ` +
+        `<code>python -m http.server</code> then open via http://localhost:8000/</div>`;
+      return;
+    }
+    const n = pdf.numPages;
+    for (let i = 1; i <= n; i++) {
+      $('status').textContent = `Rendering page ${i} / ${n}…`;
+      const page = await pdf.getPage(i);
+      const base = page.getViewport({ scale: 1 });
+      const viewport = page.getViewport({ scale: THUMB_W / base.width });
+      const canvas = document.createElement('canvas');
+      canvas.width = viewport.width; canvas.height = viewport.height;
+      await page.render({ canvasContext: canvas.getContext('2d'), viewport }).promise;
+
+      const card = document.createElement('div');
+      card.className = 'card';
+      card.dataset.page = i - 1;                 // 0-based index for pdf-lib
+      card.onclick = () => toggle(card);
+      card.appendChild(canvas);
+      const label = document.createElement('div');
+      label.className = 'label'; label.textContent = `Page ${i}`;
+      card.appendChild(label);
+      grid.appendChild(card);
+    }
+    $('status').textContent = `${file.name} — ${n} pages. Click the pages with questions, then Download.`;
+    setControls(true);
+    refresh();
+  }
+
+  async function downloadSelected() {
+    const indices = cards().filter(c => c.classList.contains('sel'))
+                           .map(c => parseInt(c.dataset.page, 10)).sort((a, b) => a - b);
+    if (!indices.length) return;
+    $('status').textContent = `Building PDF with ${indices.length} page(s)…`;
+    const srcBuf = await selectedFile.arrayBuffer();
+    const src = await PDFLib.PDFDocument.load(srcBuf);
+    const out = await PDFLib.PDFDocument.create();
+    const copied = await out.copyPages(src, indices);
+    copied.forEach(p => out.addPage(p));
+    const bytes = await out.save();
+
+    const blob = new Blob([bytes], { type: 'application/pdf' });
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(blob);
+    a.download = selectedFile.name.replace(/\.pdf$/i, '') + '_selected.pdf';
+    a.click();
+    URL.revokeObjectURL(a.href);
+    $('status').textContent = `Saved ${a.download} (${indices.length} pages). ` +
+      `Move it into input\\ and run:  python main.py run input\\${a.download}`;
+  }
+</script>
+</body>
+</html>

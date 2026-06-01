@@ -1,0 +1,17 @@
+# Secrets
+.env
+.history/
+.claude/
+
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+*.egg-info/
+
+# Pipeline data
+input/*
+output/*
+!input/.gitkeep
+!output/.gitkeep
